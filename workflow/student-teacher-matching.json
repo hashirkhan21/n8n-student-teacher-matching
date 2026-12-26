@@ -1,0 +1,700 @@
+{
+  "name": "Student-teacher matching (KoBoToolbox + Google Forms)",
+  "nodes": [
+    {
+      "id": "wh-teacher",
+      "name": "Teacher sign-up (Google Forms)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "3c1e7a52-9d84-4b0f-a6e2-71f0c4d2b901",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "teacher-signup",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "matchingWebhookSecret",
+          "name": "Matching webhook secret"
+        }
+      }
+    },
+    {
+      "id": "norm-teacher",
+      "name": "Normalize teacher sign-up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Normalize teacher sign-up: Google Forms answer (sent by apps-script/forward-to-n8n.gs) -> one clean record.\n// Runs once for all items. Body: { response_id, submitted_at, answers: { \"Question title\": [\"answer\"] } }\n\n// ---- Settings: change the question titles to match your Google Form ----\nconst QUESTIONS = {\n  first_name: 'First name',\n  email: 'Email',\n  subjects: 'Subjects you can teach', // checkboxes\n  levels: 'Levels you can teach', // checkboxes\n  languages: 'Languages you can teach in', // checkboxes\n  availability: 'When are you free?', // checkboxes like \"Monday evening\"\n  mode: 'Online or in person?', // multiple choice: Online | In person | Either\n  city: 'City (for in-person lessons)',\n  max_students: 'How many students can you take?',\n  support: 'Experience with', // checkboxes, optional\n  status: 'Status', // optional: \"Pause my profile\" stops new matches\n  consent: 'Consent', // checkbox \"I agree ...\" must be ticked\n};\nconst SUBJECTS = ['maths', 'english', 'arabic', 'french', 'science', 'computing'];\nconst LEVELS = ['beginner', 'elementary', 'intermediate', 'advanced'];\nconst LANGUAGES = ['arabic', 'english', 'french', 'kurdish'];\nconst SUPPORT = ['reading_support', 'learning_difficulty', 'exam_prep', 'confidence'];\nconst MODES = ['online', 'in_person', 'either'];\nconst DAYS = { monday: 'mon', tuesday: 'tue', wednesday: 'wed', thursday: 'thu', friday: 'fri', saturday: 'sat', sunday: 'sun' };\nconst PARTS = ['morning', 'afternoon', 'evening'];\nconst MAX_STUDENTS_LIMIT = 10;\n// ---- End of settings ----\n\nfunction hash(text) {\n  let h = 0x811c9dc5;\n  for (const ch of String(text)) {\n    h ^= ch.codePointAt(0);\n    h = Math.imul(h, 0x01000193) >>> 0;\n  }\n  return h.toString(16).padStart(8, '0');\n}\nconst sheetSafe = (v) => {\n  const s = v == null ? '' : String(v);\n  return /^[=+\\-@]/.test(s) ? `'${s}` : s;\n};\n// \"In person\" -> in_person, \"Reading support\" -> reading_support\nconst code = (label) => String(label).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');\n// \"Monday evening\" -> mon_evening\nconst slot = (label) => {\n  const [day, part] = String(label).trim().toLowerCase().split(/\\s+/);\n  const d = DAYS[day] || (Object.values(DAYS).includes(day) ? day : null);\n  return d && PARTS.includes(part) ? `${d}_${part}` : code(label);\n};\n\nfunction normalize(body) {\n  const answers = body?.answers || {};\n  const lower = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k.trim().toLowerCase(), v]));\n  const text = (k) => {\n    const v = lower[QUESTIONS[k].toLowerCase()];\n    return String(Array.isArray(v) ? v.join(', ') : v ?? '').trim();\n  };\n  const list = (k, fn = code) => text(k).split(',').map((x) => x.trim()).filter(Boolean).map(fn);\n  const problems = [];\n  const notes = [];\n  const keepKnown = (label, values, allowed) => {\n    const known = [...new Set(values.filter((v) => allowed.includes(v)))];\n    const unknown = values.filter((v) => !allowed.includes(v));\n    if (unknown.length) notes.push(`ignored unknown ${label}: ${unknown.join(', ')}`);\n    return known;\n  };\n  const responseId = String(body?.response_id ?? '');\n\n  if (!text('consent')) {\n    return { valid: false, record_id: responseId, reason: 'consent not given, nothing stored', stage: 'consent' };\n  }\n\n  const first_name = text('first_name');\n  const email = text('email').toLowerCase();\n  const subjects = keepKnown('subject', list('subjects'), SUBJECTS);\n  const levels = keepKnown('level', list('levels'), LEVELS);\n  const languages = keepKnown('language', list('languages'), LANGUAGES);\n  const availability = keepKnown('time slot', list('availability', slot), Object.values(DAYS).flatMap((d) => PARTS.map((p) => `${d}_${p}`)));\n  const mode = code(text('mode') || 'either');\n  const city = text('city');\n  const support = keepKnown('experience', list('support'), SUPPORT);\n  const maxRaw = Number.parseInt(text('max_students'), 10);\n  const max_students = Number.isFinite(maxRaw) ? Math.min(Math.max(maxRaw, 1), MAX_STUDENTS_LIMIT) : 1;\n  const status = /pause/i.test(text('status')) ? 'paused' : 'active';\n\n  if (!first_name) problems.push('first name missing');\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) problems.push('email missing or invalid');\n  if (!subjects.length) problems.push('no known subject');\n  if (!levels.length) problems.push('no known level');\n  if (!languages.length) problems.push('no known language');\n  if (!availability.length) problems.push('no available time slot');\n  if (!MODES.includes(mode)) problems.push(`unknown mode \"${mode}\"`);\n  if (mode === 'in_person' && !city) problems.push('city missing for in-person lessons');\n\n  // Same email -> same teacher id, so editing the form answer updates the same row.\n  const teacher_id = email ? `T-${hash(email)}` : responseId;\n  if (problems.length) return { valid: false, record_id: teacher_id, reason: problems.join('; '), stage: 'validation' };\n\n  const teacher_row = {\n    'Teacher ID': teacher_id,\n    'Updated at': new Date().toISOString(),\n    'First name': sheetSafe(first_name),\n    Email: sheetSafe(email),\n    Subjects: subjects.join(', '),\n    Levels: levels.join(', '),\n    Languages: languages.join(', '),\n    Availability: availability.join(', '),\n    Mode: mode,\n    City: sheetSafe(city),\n    'Max students': max_students,\n    Support: support.join(', '),\n    Status: status,\n    Notes: notes.join('; '),\n  };\n  return { valid: true, record_id: teacher_id, reason: notes.join('; '), teacher_row };\n}\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json;\n  const result = normalize(body);\n  const received_at = new Date().toISOString();\n  if (!result.valid) {\n    result.review_row = {\n      'Received at': received_at,\n      Source: 'Google Forms (teacher)',\n      'Record ID': result.record_id,\n      Stage: result.stage,\n      Reason: result.reason,\n    };\n  }\n  return { json: { received_at, source: 'google_forms', ...result } };\n});\n"
+      }
+    },
+    {
+      "id": "resp-teacher",
+      "name": "Reply to form",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        -160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, id: $json.record_id, accepted: $json.valid, reason: $json.reason || undefined }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "if-teacher",
+      "name": "Teacher valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "if-teacher-cond",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "row-teacher",
+      "name": "Teacher row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -80
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $json.teacher_row };\n"
+      }
+    },
+    {
+      "id": "sheet-teachers",
+      "name": "Save to Teachers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        -80
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Teachers"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Teacher ID"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "wh-student",
+      "name": "Student request (KoBoToolbox)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        420
+      ],
+      "webhookId": "7b2f9d41-0c6a-4e35-8f17-5a9c3e2d6b48",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "student-request",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "matchingWebhookSecret",
+          "name": "Matching webhook secret"
+        }
+      }
+    },
+    {
+      "id": "norm-student",
+      "name": "Normalize student request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        420
+      ],
+      "parameters": {
+        "jsCode": "// Normalize student request: KoBoToolbox REST Service submission -> one clean record.\n// Runs once for all items. Each item is what the Webhook node received from KoBoToolbox.\n\n// ---- Settings: change these to match your KoBoToolbox form ----\n// Field names as they appear in the form (group prefixes like \"group_x/\" are ignored).\nconst FIELDS = {\n  first_name: 'first_name',\n  contact: 'contact', // phone or email: kept only in the Requests tab, never sent to the matcher\n  subject: 'subject', // select_one\n  level: 'level', // select_one\n  languages: 'languages', // select_multiple\n  availability: 'availability', // select_multiple, values like mon_evening\n  mode: 'mode', // select_one: online | in_person | either\n  city: 'city', // needed for in_person\n  needs: 'needs', // select_multiple, optional\n  consent: 'consent', // select_one: yes | no\n};\nconst SUBJECTS = ['maths', 'english', 'arabic', 'french', 'science', 'computing'];\nconst LEVELS = ['beginner', 'elementary', 'intermediate', 'advanced'];\nconst LANGUAGES = ['arabic', 'english', 'french', 'kurdish'];\nconst NEEDS = ['reading_support', 'learning_difficulty', 'exam_prep', 'confidence'];\nconst MODES = ['online', 'in_person', 'either'];\nconst DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];\nconst PARTS = ['morning', 'afternoon', 'evening'];\nconst SLOTS = DAYS.flatMap((d) => PARTS.map((p) => `${d}_${p}`));\n// ---- End of settings ----\n\n// Short stable hash (FNV-1a), so a repeat submission from the same family updates\n// the same request instead of creating a second one. No crypto module needed.\nfunction hash(text) {\n  let h = 0x811c9dc5;\n  for (const ch of String(text)) {\n    h ^= ch.codePointAt(0);\n    h = Math.imul(h, 0x01000193) >>> 0;\n  }\n  return h.toString(16).padStart(8, '0');\n}\n\n// Google Sheets runs text that starts with = + - @ as a formula. Store it as text instead.\nconst sheetSafe = (v) => {\n  const s = v == null ? '' : String(v);\n  return /^[=+\\-@]/.test(s) ? `'${s}` : s;\n};\n\n// KoBoToolbox sends group/field paths and select_multiple as \"a b c\".\nfunction flatten(body) {\n  const out = {};\n  for (const [key, value] of Object.entries(body || {})) {\n    if (key.startsWith('_') || key.startsWith('formhub') || key.startsWith('meta')) continue;\n    const name = key.split('/').pop().toLowerCase();\n    out[name] = value;\n  }\n  return out;\n}\nconst one = (v) => (v == null ? '' : String(Array.isArray(v) ? v[0] ?? '' : v).trim().toLowerCase());\nconst many = (v) =>\n  (Array.isArray(v) ? v : String(v ?? '').split(/[\\s,]+/))\n    .map((x) => String(x).trim().toLowerCase())\n    .filter(Boolean);\n\nfunction normalize(body) {\n  const f = flatten(body);\n  const get = (k) => f[FIELDS[k].toLowerCase()];\n  const problems = [];\n  const notes = [];\n  const koboId = body?._id ?? body?._uuid ?? '';\n\n  const keepKnown = (label, values, allowed) => {\n    const known = [...new Set(values.filter((v) => allowed.includes(v)))];\n    const unknown = values.filter((v) => !allowed.includes(v));\n    if (unknown.length) notes.push(`ignored unknown ${label}: ${unknown.join(', ')}`);\n    return known;\n  };\n\n  const consent = one(get('consent'));\n  if (consent !== 'yes') {\n    // Without consent nothing personal is kept: only the KoBo id and the reason.\n    return { valid: false, record_id: String(koboId), reason: 'consent not given, nothing stored', stage: 'consent' };\n  }\n\n  const first_name = String(get('first_name') ?? '').trim();\n  const contact = String(get('contact') ?? '').trim();\n  const subject = one(get('subject'));\n  const level = one(get('level'));\n  const languages = keepKnown('language', many(get('languages')), LANGUAGES);\n  const availability = keepKnown('time slot', many(get('availability')), SLOTS);\n  const mode = one(get('mode')) || 'either';\n  const city = String(get('city') ?? '').trim();\n  const needs = keepKnown('need', many(get('needs')), NEEDS);\n\n  if (!first_name) problems.push('first name missing');\n  if (!contact) problems.push('contact missing');\n  if (!SUBJECTS.includes(subject)) problems.push(subject ? `unknown subject \"${subject}\"` : 'subject missing');\n  if (!LEVELS.includes(level)) problems.push(level ? `unknown level \"${level}\"` : 'level missing');\n  if (!languages.length) problems.push('no known language');\n  if (!availability.length) problems.push('no available time slot');\n  if (!MODES.includes(mode)) problems.push(`unknown mode \"${mode}\"`);\n  if (mode === 'in_person' && !city) problems.push('city missing for in-person lessons');\n\n  // Same family, same child, same subject -> same request id, so resubmissions update one row.\n  const request_id = `R-${hash(`${contact.toLowerCase()}|${first_name.toLowerCase()}|${subject}`)}`;\n  if (problems.length) {\n    return { valid: false, record_id: koboId ? String(koboId) : request_id, reason: problems.join('; '), stage: 'validation' };\n  }\n\n  // What the matcher sees: no name, no contact.\n  const request = { request_id, subject, level, languages, availability, mode, city: city.toLowerCase(), needs };\n  const request_row = {\n    'Request ID': request_id,\n    'Updated at': new Date().toISOString(),\n    'First name': sheetSafe(first_name),\n    Contact: sheetSafe(contact),\n    Subject: subject,\n    Level: level,\n    Languages: languages.join(', '),\n    Availability: availability.join(', '),\n    Mode: mode,\n    City: sheetSafe(city),\n    Needs: needs.join(', '),\n    'KoBo submission': String(koboId),\n    Notes: notes.join('; '),\n  };\n  return { valid: true, record_id: request_id, reason: notes.join('; '), request, request_row };\n}\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json;\n  const result = normalize(body);\n  const received_at = new Date().toISOString();\n  if (!result.valid) {\n    result.review_row = {\n      'Received at': received_at,\n      Source: 'KoBoToolbox (student)',\n      'Record ID': result.record_id,\n      Stage: result.stage,\n      Reason: result.reason,\n    };\n  }\n  return { json: { received_at, source: 'kobo', ...result } };\n});\n"
+      }
+    },
+    {
+      "id": "resp-student",
+      "name": "Reply to KoBoToolbox",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, id: $json.record_id, accepted: $json.valid, reason: $json.reason || undefined }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "if-student",
+      "name": "Request valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "if-student-cond",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "row-request",
+      "name": "Request row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $json.request_row };\n"
+      }
+    },
+    {
+      "id": "sheet-requests",
+      "name": "Save to Requests",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        340
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Requests"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Request ID"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "read-teachers",
+      "name": "Read Teachers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        340
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Teachers"
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-matches",
+      "name": "Read Matches",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        340
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Matches"
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "match",
+      "name": "Match request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        340
+      ],
+      "parameters": {
+        "jsCode": "// Match request: picks the best teacher for one student request.\n// Runs once for all items. Reads the request from \"Normalize student request\" (no name or contact),\n// the Teachers tab from \"Read Teachers\" and the Matches tab from \"Read Matches\".\n// It only proposes a match: a coordinator confirms it in the Matches tab.\n\n// ---- Settings ----\nconst TAKES_A_PLACE = ['proposed', 'confirmed']; // match statuses that use one of a teacher's places\nconst MAX_ALTERNATIVES = 2;\nconst POINTS = { sharedSlot: 3, maxSharedSlots: 4, needCovered: 4, freePlace: 1 };\n// ---- End of settings ----\n\nconst LABEL = {\n  mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun',\n};\nconst slotLabel = (s) => {\n  const [d, p] = s.split('_');\n  return `${LABEL[d] || d} ${p}`;\n};\nconst words = (s) => s.replace(/_/g, ' ');\nconst list = (v) => String(v ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);\nconst lowerKeys = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k.trim().toLowerCase(), v]));\n\nfunction hash(text) {\n  let h = 0x811c9dc5;\n  for (const ch of String(text)) {\n    h ^= ch.codePointAt(0);\n    h = Math.imul(h, 0x01000193) >>> 0;\n  }\n  return h.toString(16).padStart(8, '0');\n}\n\nfunction readTeacher(row) {\n  const r = lowerKeys(row);\n  return {\n    id: String(r['teacher id'] ?? '').trim(),\n    subjects: list(r.subjects),\n    levels: list(r.levels),\n    languages: list(r.languages),\n    availability: list(r.availability),\n    mode: String(r.mode ?? 'either').trim().toLowerCase(),\n    city: String(r.city ?? '').trim().toLowerCase().replace(/^'/, ''),\n    max: Math.max(Number.parseInt(r['max students'], 10) || 1, 1),\n    support: list(r.support),\n    status: String(r.status ?? 'active').trim().toLowerCase(),\n  };\n}\n\nfunction match(request, teacherRows, matchRows) {\n  const matches = matchRows.map(lowerKeys).filter((m) => m['request id']);\n  const active = matches.filter((m) => TAKES_A_PLACE.includes(String(m.status ?? '').trim().toLowerCase()));\n\n  const existing = active.find((m) => m['request id'] === request.request_id);\n  if (existing) {\n    return { matched: false, stage: 'duplicate', reason: `already has a ${String(existing.status).toLowerCase()} match (${existing['match id']})` };\n  }\n\n  const load = {};\n  for (const m of active) load[m['teacher id']] = (load[m['teacher id']] || 0) + 1;\n\n  const teachers = teacherRows.map(readTeacher).filter((t) => t.id);\n  if (!teachers.length) return { matched: false, stage: 'no teachers', reason: 'the Teachers tab is empty' };\n\n  const checked = teachers.map((t) => {\n    const missing = [];\n    const sharedSlots = t.availability.filter((s) => request.availability.includes(s));\n    const sharedLanguages = t.languages.filter((l) => request.languages.includes(l));\n    const used = load[t.id] || 0;\n    if (t.status !== 'active') missing.push('profile paused');\n    if (!t.subjects.includes(request.subject)) missing.push(`does not teach ${request.subject}`);\n    if (!t.levels.includes(request.level)) missing.push(`does not teach ${request.level} level`);\n    if (!sharedLanguages.length) missing.push('no shared language');\n    if (!sharedSlots.length) missing.push('no shared time slot');\n    if (used >= t.max) missing.push(`no free places (${used} of ${t.max} taken)`);\n    // Online works anywhere. In person needs both sides willing and the same city.\n    const modesClash = (request.mode === 'online' && t.mode === 'in_person') || (request.mode === 'in_person' && t.mode === 'online');\n    const mustMeet = request.mode === 'in_person' || t.mode === 'in_person';\n    if (modesClash) missing.push(`wants ${words(request.mode)}, teacher is ${words(t.mode)} only`);\n    else if (mustMeet && (!t.city || t.city !== request.city)) missing.push('different city for in-person lessons');\n\n    const covered = request.needs.filter((n) => t.support.includes(n));\n    const uncovered = request.needs.filter((n) => !t.support.includes(n));\n    const score =\n      POINTS.sharedSlot * Math.min(sharedSlots.length, POINTS.maxSharedSlots) +\n      POINTS.needCovered * covered.length +\n      POINTS.freePlace * (t.max - used);\n    return { t, missing, sharedSlots, sharedLanguages, covered, uncovered, used, score };\n  });\n\n  const fits = checked\n    .filter((c) => !c.missing.length)\n    .sort((a, b) => b.score - a.score || a.used - b.used || a.t.id.localeCompare(b.t.id));\n\n  if (!fits.length) {\n    const closest = [...checked].sort((a, b) => a.missing.length - b.missing.length || a.t.id.localeCompare(b.t.id))[0];\n    return {\n      matched: false,\n      stage: 'no match',\n      reason: `no teacher fits; closest is ${closest.t.id} (${closest.missing.join(', ')})`,\n    };\n  }\n\n  const best = fits[0];\n  const reasons = [\n    `teaches ${request.subject} at ${request.level} level`,\n    `${best.sharedSlots.length} shared slot${best.sharedSlots.length > 1 ? 's' : ''}: ${best.sharedSlots.map(slotLabel).join(', ')}`,\n    `shared language: ${best.sharedLanguages.join(', ')}`,\n  ];\n  if (best.covered.length) reasons.push(`has experience with ${best.covered.map(words).join(', ')}`);\n  if (best.uncovered.length) reasons.push(`CHECK: no experience listed with ${best.uncovered.map(words).join(', ')}`);\n  reasons.push(`${best.used + 1} of ${best.t.max} places taken after this match`);\n\n  return {\n    matched: true,\n    match_row: {\n      'Proposed at': new Date().toISOString(),\n      'Match ID': `M-${hash(`${request.request_id}|${best.t.id}`)}`,\n      'Request ID': request.request_id,\n      'Teacher ID': best.t.id,\n      Subject: request.subject,\n      Level: request.level,\n      'Shared slots': best.sharedSlots.map(slotLabel).join(', '),\n      Score: best.score,\n      Reasons: reasons.join('; '),\n      Alternatives: fits.slice(1, 1 + MAX_ALTERNATIVES).map((c) => `${c.t.id} (score ${c.score})`).join(', '),\n      Status: 'Proposed',\n    },\n  };\n}\n\nconst request = $('Normalize student request').first().json.request;\nconst teacherRows = $('Read Teachers').all().map((i) => i.json);\nconst matchRows = $('Read Matches').all().map((i) => i.json);\nconst result = match(request, teacherRows, matchRows);\nif (!result.matched) {\n  result.review_row = {\n    'Received at': new Date().toISOString(),\n    Source: 'Matcher',\n    'Record ID': request.request_id,\n    Stage: result.stage,\n    Reason: result.reason,\n  };\n}\nreturn [{ json: result }];\n"
+      }
+    },
+    {
+      "id": "if-matched",
+      "name": "Matched?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "if-matched-cond",
+              "leftValue": "={{ $json.matched }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "row-match",
+      "name": "Match row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $json.match_row };\n"
+      }
+    },
+    {
+      "id": "sheet-matches",
+      "name": "Propose in Matches",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2200,
+        260
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Matches"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "row-review",
+      "name": "Review row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        620
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $json.review_row };\n"
+      }
+    },
+    {
+      "id": "sheet-review",
+      "name": "Add to Needs review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2200,
+        620
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "PASTE_YOUR_GOOGLE_SHEET_URL_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Needs review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "note",
+      "name": "How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        700
+      ],
+      "parameters": {
+        "width": 700,
+        "height": 300,
+        "content": "## Student-teacher matching\n1. **Teachers** sign up with a Google Form; Apps Script posts each answer here. Same email = same row.\n2. **Students** are registered in KoBoToolbox; its REST Service posts each submission here.\n3. **Match request** needs the same subject and level, a shared language, a shared time slot, a free place and a workable lesson mode. Then it ranks by shared slots, needs covered and free places.\n4. It only **proposes**: a coordinator sets Status to Confirmed in the Matches tab. Anything that does not fit goes to **Needs review** with the reason.\n\nPrivacy: the matcher never sees names or contact details; entries without consent are not stored. Setup: docs/setup.md"
+      }
+    }
+  ],
+  "connections": {
+    "Teacher sign-up (Google Forms)": {
+      "main": [
+        [
+          {
+            "node": "Normalize teacher sign-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize teacher sign-up": {
+      "main": [
+        [
+          {
+            "node": "Reply to form",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Teacher valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teacher valid?": {
+      "main": [
+        [
+          {
+            "node": "Teacher row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Teacher row": {
+      "main": [
+        [
+          {
+            "node": "Save to Teachers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Student request (KoBoToolbox)": {
+      "main": [
+        [
+          {
+            "node": "Normalize student request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize student request": {
+      "main": [
+        [
+          {
+            "node": "Reply to KoBoToolbox",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Request valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request valid?": {
+      "main": [
+        [
+          {
+            "node": "Request row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request row": {
+      "main": [
+        [
+          {
+            "node": "Save to Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Requests": {
+      "main": [
+        [
+          {
+            "node": "Read Teachers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Teachers": {
+      "main": [
+        [
+          {
+            "node": "Read Matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Matches": {
+      "main": [
+        [
+          {
+            "node": "Match request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match request": {
+      "main": [
+        [
+          {
+            "node": "Matched?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Matched?": {
+      "main": [
+        [
+          {
+            "node": "Match row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match row": {
+      "main": [
+        [
+          {
+            "node": "Propose in Matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review row": {
+      "main": [
+        [
+          {
+            "node": "Add to Needs review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

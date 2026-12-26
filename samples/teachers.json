@@ -1,0 +1,78 @@
+[
+  {
+    "label": "Lina: maths and science, online, reading and learning support",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-001", "submitted_at": "2026-12-26T09:00:00Z", "answers": {
+      "First name": ["Lina"], "Email": ["lina.teacher@example.org"],
+      "Subjects you can teach": ["Maths, Science"], "Levels you can teach": ["Beginner, Elementary, Intermediate"],
+      "Languages you can teach in": ["Arabic, English"], "When are you free?": ["Monday evening, Saturday morning"],
+      "Online or in person?": ["Online"], "City (for in-person lessons)": [""], "How many students can you take?": ["2"],
+      "Experience with": ["Reading support, Learning difficulty"], "Status": ["Active"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Omar: maths, online or in person in Beirut, exam prep",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-002", "submitted_at": "2026-12-26T09:05:00Z", "answers": {
+      "First name": ["Omar"], "Email": ["omar.teacher@example.org"],
+      "Subjects you can teach": ["Maths"], "Levels you can teach": ["Intermediate, Advanced"],
+      "Languages you can teach in": ["Arabic, French"], "When are you free?": ["Tuesday evening, Saturday morning, Saturday afternoon"],
+      "Online or in person?": ["Either"], "City (for in-person lessons)": ["Beirut"], "How many students can you take?": ["3"],
+      "Experience with": ["Exam prep"], "Status": ["Active"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Claire: English and French, online, one place only",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-003", "submitted_at": "2026-12-26T09:10:00Z", "answers": {
+      "First name": ["Claire"], "Email": ["claire.teacher@example.org"],
+      "Subjects you can teach": ["English, French"], "Levels you can teach": ["Beginner, Elementary, Intermediate, Advanced"],
+      "Languages you can teach in": ["English, French"], "When are you free?": ["Monday evening, Thursday evening"],
+      "Online or in person?": ["Online"], "City (for in-person lessons)": [""], "How many students can you take?": ["1"],
+      "Experience with": ["Confidence"], "Status": ["Active"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Yusuf: Arabic and English, in person in Amman only",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-004", "submitted_at": "2026-12-26T09:15:00Z", "answers": {
+      "First name": ["Yusuf"], "Email": ["yusuf.teacher@example.org"],
+      "Subjects you can teach": ["Arabic, English"], "Levels you can teach": ["Beginner, Elementary"],
+      "Languages you can teach in": ["Arabic, Kurdish"], "When are you free?": ["Wednesday evening, Sunday afternoon"],
+      "Online or in person?": ["In person"], "City (for in-person lessons)": ["Amman"], "How many students can you take?": ["2"],
+      "Experience with": ["Reading support"], "Status": ["Active"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Sami: maths, but has paused his profile",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-005", "submitted_at": "2026-12-26T09:20:00Z", "answers": {
+      "First name": ["Sami"], "Email": ["sami.teacher@example.org"],
+      "Subjects you can teach": ["Maths"], "Levels you can teach": ["Beginner, Elementary"],
+      "Languages you can teach in": ["Arabic"], "When are you free?": ["Wednesday evening"],
+      "Online or in person?": ["Online"], "City (for in-person lessons)": [""], "How many students can you take?": ["5"],
+      "Experience with": ["Learning difficulty"], "Status": ["Pause my profile"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Lina edits her answer (adds Wednesday evening): same row is updated",
+    "expect": "Teachers",
+    "body": { "response_id": "gf-006", "submitted_at": "2026-12-26T09:30:00Z", "answers": {
+      "First name": ["Lina"], "Email": ["Lina.Teacher@example.org"],
+      "Subjects you can teach": ["Maths, Science"], "Levels you can teach": ["Beginner, Elementary, Intermediate"],
+      "Languages you can teach in": ["Arabic, English"], "When are you free?": ["Monday evening, Wednesday evening, Saturday morning"],
+      "Online or in person?": ["Online"], "City (for in-person lessons)": [""], "How many students can you take?": ["2"],
+      "Experience with": ["Reading support, Learning difficulty"], "Status": ["Active"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Teacher with no email",
+    "expect": "Needs review",
+    "body": { "response_id": "gf-007", "submitted_at": "2026-12-26T09:35:00Z", "answers": {
+      "First name": ["Nour"], "Email": [""], "Subjects you can teach": ["Science"], "Levels you can teach": ["Beginner"],
+      "Languages you can teach in": ["Arabic"], "When are you free?": ["Friday morning"], "Online or in person?": ["Online"],
+      "How many students can you take?": ["1"], "Consent": ["I agree"] } }
+  },
+  {
+    "label": "Teacher who did not tick consent: nothing stored",
+    "expect": "Needs review",
+    "body": { "response_id": "gf-008", "submitted_at": "2026-12-26T09:40:00Z", "answers": {
+      "First name": ["Karim"], "Email": ["karim.teacher@example.org"], "Subjects you can teach": ["Maths"], "Levels you can teach": ["Beginner"],
+      "Languages you can teach in": ["Arabic"], "When are you free?": ["Friday morning"], "Online or in person?": ["Online"],
+      "How many students can you take?": ["1"], "Consent": [""] } }
+  }
+]

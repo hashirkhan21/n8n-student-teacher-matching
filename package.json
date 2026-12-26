@@ -1,0 +1,12 @@
+{
+  "name": "n8n-student-teacher-matching",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "n8n workflow: KoBoToolbox student requests + Google Forms teacher sign-ups, matched by availability, needs and level, with a coordinator review step",
+  "scripts": {
+    "build": "node scripts/build-workflow.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}
